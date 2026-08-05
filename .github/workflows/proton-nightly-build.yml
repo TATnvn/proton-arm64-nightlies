@@ -96,7 +96,7 @@ jobs:
           test "${{ github.event.inputs.target_app_id }}" = com.winnative.cmod
           test "${{ github.event.inputs.wine_ref }}" = 79604fd6795ba6c774c4a3cc2044cab8fb22772e
           test "${{ github.event.inputs.gamenative_ref }}" = 87c33232f11e3b68ff0a4603557c4f59c9f6aee1
-          test "${{ inputs.enable_ntsync }}" = true
+          test "${{ inputs.enable_ntsync }}" = false
           test "${{ inputs.force_build }}" = true
           test "${{ inputs.disable_gamenative_patches }}" = false
           test "${{ inputs.extra_winebus_patches }}" = false
@@ -531,6 +531,8 @@ jobs:
             'test-bylaws/dlls_ntdll_signal_arm64ec_c.patch (repo-owned override copied to test-bylaws)'
           fi
 
+          bash scripts/verify-giuliac-native-ntsync-source.sh wine-source
+
           PROFILE_VERSION="${{ matrix.profile_version }}"
           TARGET_APP_ID="${{ github.event.inputs.target_app_id || 'com.winnative.cmod' }}"
           INSTALL_DIR="/data/data/${TARGET_APP_ID}/files/imagefs/opt/proton-${PROFILE_VERSION}"
@@ -913,6 +915,8 @@ jobs:
               "profileDescription": os.environ["PROFILE_DESCRIPTION"],
               "targetAppId": "com.winnative.cmod",
               "ntsyncEnabled": True,
+              "ntsyncMode": "wine-native",
+              "ntsyncBackportEnabled": False,
               "buildRepoBaseCommit": "0c6bbda9d553eb781979335efb9ca75756a955c9",
               "buildWorkflowCommit": "${{ github.sha }}",
               "gameNativeCommit": "87c33232f11e3b68ff0a4603557c4f59c9f6aee1",
@@ -931,6 +935,7 @@ jobs:
           cp GIULIAC_NTSYNC_BUILD.lock output/
           sha256sum \
             GIULIAC_NTSYNC_BUILD.lock \
+            scripts/verify-giuliac-native-ntsync-source.sh \
             scripts/verify-giuliac-ntsync-runtime.sh \
             .github/workflows/proton-nightly-build.yml \
             > output/GIULIAC_BUILD_INPUT_SHA256SUMS
