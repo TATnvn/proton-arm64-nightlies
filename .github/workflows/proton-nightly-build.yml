@@ -1,8 +1,6 @@
 name: Proton_11 Build
 
 on:
-  schedule:
-    - cron: '15 */24 * * *'
   workflow_dispatch:
     inputs:
       runner:
@@ -16,20 +14,21 @@ on:
       target_app_id:
         description: 'Target Android app id for hardcoded wine paths'
         required: false
-        default: 'app.gamenative'
+        default: 'com.winnative.cmod'
         type: choice
         options:
           - app.gamenative
           - com.winlator.cmod
+          - com.winnative.cmod
       wine_ref:
-        description: 'Valve Proton ref (branch/tag/commit)'
+        description: 'Exact Valve Wine commit'
         required: false
-        default: 'proton_11.0'
+        default: '79604fd6795ba6c774c4a3cc2044cab8fb22772e'
         type: string
       gamenative_ref:
         description: 'GameNative proton-wine ref (branch/tag/commit)'
         required: false
-        default: 'proton_10.0'
+        default: '87c33232f11e3b68ff0a4603557c4f59c9f6aee1'
         type: string
       release_description:
         description: 'Optional description for packaged profiles and release notes'
@@ -80,26 +79,47 @@ on:
 jobs:
   prepare:
     runs-on: ${{ github.event.inputs.runner || 'ubuntu-24.04' }}
+    permissions:
+      contents: read
     outputs:
       resolved_hash: ${{ steps.upstream_check.outputs.resolved_hash }}
       resolved_short_hash: ${{ steps.upstream_check.outputs.resolved_short_hash }}
       skip_build: ${{ steps.upstream_check.outputs.skip_build }}
     steps:
       - name: Checkout this repo
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - name: Check upstream Proton ref
+      - name: Verify locked dispatch inputs
+        run: |
+          test "${{ github.event_name }}" = workflow_dispatch
+          test "${{ github.event.inputs.runner }}" = ubuntu-24.04
+          test "${{ github.event.inputs.target_app_id }}" = com.winnative.cmod
+          test "${{ github.event.inputs.wine_ref }}" = 79604fd6795ba6c774c4a3cc2044cab8fb22772e
+          test "${{ github.event.inputs.gamenative_ref }}" = 87c33232f11e3b68ff0a4603557c4f59c9f6aee1
+          test "${{ inputs.enable_ntsync }}" = true
+          test "${{ inputs.force_build }}" = true
+          test "${{ inputs.disable_gamenative_patches }}" = false
+          test "${{ inputs.extra_winebus_patches }}" = false
+          test "${{ inputs.ge_perf_second_pass }}" = false
+          test "${{ inputs.ge_compat_patch_bundle }}" = false
+          test "${{ inputs.dinput_android_compat_workaround }}" = false
+          test "${{ inputs.input_poll_debug }}" = false
+          command -v python3 >/dev/null
+
+      - name: Check pinned Wine ref
         id: upstream_check
         run: |
-          PROTON_REF="${{ github.event.inputs.wine_ref || 'proton_11.0' }}"
+          WINE_REF="${{ github.event.inputs.wine_ref || '79604fd6795ba6c774c4a3cc2044cab8fb22772e' }}"
           FORCE_BUILD="${{ inputs.force_build && 'true' || 'false' }}"
           PREV_GIT_HASH="$(python3 -c 'import json; d=json.load(open("latest.json")); print(d.get("gitHash",""))')"
-          rm -rf proton-source
-          git clone --depth=1 https://github.com/ValveSoftware/Proton proton-source
-          git -C proton-source fetch --depth=1 origin "$PROTON_REF"
-          git -C proton-source checkout FETCH_HEAD
-          REMOTE_FULL_HASH="$(git -C proton-source ls-tree HEAD wine | awk '{print $3}')"
-          rm -rf proton-source
+          rm -rf wine-source
+          git init -q wine-source
+          git -C wine-source remote add origin https://github.com/ValveSoftware/wine.git
+          git -C wine-source fetch --depth=1 origin "$WINE_REF"
+          git -C wine-source checkout --detach FETCH_HEAD
+          REMOTE_FULL_HASH="$(git -C wine-source rev-parse HEAD)"
+          test "$REMOTE_FULL_HASH" = "$WINE_REF"
+          rm -rf wine-source
 
           REMOTE_SHORT_HASH="$(printf '%s' "$REMOTE_FULL_HASH" | cut -c1-7)"
           SKIP_BUILD=false
@@ -111,7 +131,7 @@ jobs:
           echo "resolved_short_hash=$REMOTE_SHORT_HASH" >> "$GITHUB_OUTPUT"
           echo "skip_build=$SKIP_BUILD" >> "$GITHUB_OUTPUT"
           echo "Previous gitHash: $PREV_GIT_HASH"
-          echo "Remote wine submodule gitHash: $REMOTE_SHORT_HASH"
+          echo "Pinned Wine gitHash: $REMOTE_SHORT_HASH"
           echo "force_build=$FORCE_BUILD"
           echo "skip_build=$SKIP_BUILD"
 
@@ -126,7 +146,9 @@ jobs:
     runs-on: ${{ github.event.inputs.runner || 'ubuntu-24.04' }}
     timeout-minutes: 360
     permissions:
-      contents: write
+      contents: read
+      id-token: write
+      attestations: write
     strategy:
       fail-fast: false
       matrix:
@@ -142,7 +164,7 @@ jobs:
 
     steps:
       - name: Checkout this repo
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Free up disk space
         run: |
@@ -185,47 +207,26 @@ jobs:
             python3-zstandard \
             patch
 
-      - name: Clone Proton source
+      - name: Clone pinned Wine source
         run: |
-          rm -rf proton-source wine-source
-          PROTON_REF="${{ github.event.inputs.wine_ref || 'proton_11.0' }}"
-          git clone --depth=1 --branch "$PROTON_REF" https://github.com/ValveSoftware/Proton proton-source \
-          || {
-            git clone --depth=1 https://github.com/ValveSoftware/Proton proton-source
-            git -C proton-source fetch --depth=1 origin "$PROTON_REF"
-            git -C proton-source checkout FETCH_HEAD
-          }
-          WINE_URL="$(git -C proton-source config --file .gitmodules --get submodule.wine.url)"
-          case "$WINE_URL" in
-            ../*)
-              WINE_URL="https://github.com/ValveSoftware/${WINE_URL#../}.git"
-              ;;
-            ./*)
-              WINE_URL="https://github.com/ValveSoftware/${WINE_URL#./}.git"
-              ;;
-          esac
-          WINE_COMMIT="$(git -C proton-source ls-tree HEAD wine | awk '{print $3}')"
-          git clone --depth=1 "$WINE_URL" wine-source \
-          || {
-            git clone "$WINE_URL" wine-source
-          }
+          rm -rf wine-source
+          WINE_COMMIT="${{ github.event.inputs.wine_ref || '79604fd6795ba6c774c4a3cc2044cab8fb22772e' }}"
+          git init -q wine-source
+          git -C wine-source remote add origin https://github.com/ValveSoftware/wine.git
           git -C wine-source fetch --depth=1 origin "$WINE_COMMIT"
-          git -C wine-source checkout FETCH_HEAD
-          rm -rf proton-source
-          echo "Proton ref: $PROTON_REF"
-          echo "Wine commit: $WINE_COMMIT"
-          git -C wine-source rev-parse HEAD
+          git -C wine-source checkout --detach FETCH_HEAD
+          test "$(git -C wine-source rev-parse HEAD)" = "$WINE_COMMIT"
+          echo "Pinned Wine commit: $WINE_COMMIT"
 
       - name: Clone GameNative patches and build scripts
         run: |
-          GN_REF="${{ github.event.inputs.gamenative_ref || 'proton_10.0' }}"
-          git clone --depth=1 --branch "$GN_REF" \
-            https://github.com/GameNative/proton-wine gamenative-src \
-          || {
-            git clone --depth=1 https://github.com/GameNative/proton-wine gamenative-src
-            git -C gamenative-src fetch --depth=1 origin "$GN_REF"
-            git -C gamenative-src checkout FETCH_HEAD
-          }
+          GN_REF="${{ github.event.inputs.gamenative_ref || '87c33232f11e3b68ff0a4603557c4f59c9f6aee1' }}"
+          rm -rf gamenative-src
+          git init -q gamenative-src
+          git -C gamenative-src remote add origin https://github.com/GameNative/proton-wine.git
+          git -C gamenative-src fetch --depth=1 origin "$GN_REF"
+          git -C gamenative-src checkout --detach FETCH_HEAD
+          test "$(git -C gamenative-src rev-parse HEAD)" = "$GN_REF"
           echo "GameNative ref: $GN_REF"
           git -C gamenative-src rev-parse HEAD
           cp -r gamenative-src/android wine-source/android
@@ -531,7 +532,7 @@ jobs:
           fi
 
           PROFILE_VERSION="${{ matrix.profile_version }}"
-          TARGET_APP_ID="${{ github.event.inputs.target_app_id || 'app.gamenative' }}"
+          TARGET_APP_ID="${{ github.event.inputs.target_app_id || 'com.winnative.cmod' }}"
           INSTALL_DIR="/data/data/${TARGET_APP_ID}/files/imagefs/opt/proton-${PROFILE_VERSION}"
           RUNTIME_PATH="/data/data/${TARGET_APP_ID}/files/imagefs/usr"
           echo "Using target_app_id=$TARGET_APP_ID"
@@ -623,7 +624,7 @@ jobs:
 
       - name: Cache wine-tools
         id: cache-wine-tools
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: wine-source/wine-tools
           key: wine-tools-${{ matrix.arch_id }}-${{ hashFiles('wine-source/configure.ac', 'wine-source/configure') }}
@@ -730,7 +731,7 @@ jobs:
       - name: Install Proton
         run: |
           PROFILE_VERSION="${{ matrix.profile_version }}"
-          TARGET_APP_ID="${{ github.event.inputs.target_app_id || 'app.gamenative' }}"
+          TARGET_APP_ID="${{ github.event.inputs.target_app_id || 'com.winnative.cmod' }}"
           sudo mkdir -p "/data/data/${TARGET_APP_ID}/files/imagefs/opt/proton-${PROFILE_VERSION}"
           sudo chmod -R 777 /data/data
 
@@ -835,8 +836,14 @@ jobs:
       - name: Verify runtime ABI
         run: |
           OUTPUT_DIR="$HOME/${{ matrix.output_dir }}"
-          WINLATOR_APP_ID="${{ github.event.inputs.target_app_id || 'app.gamenative' }}" \
+          WINLATOR_APP_ID="${{ github.event.inputs.target_app_id || 'com.winnative.cmod' }}" \
             bash "$GITHUB_WORKSPACE/scripts/verify-runtime-abi.sh" "$OUTPUT_DIR"
+
+      - name: Verify giuliac NTSync runtime
+        run: |
+          OUTPUT_DIR="$HOME/${{ matrix.output_dir }}"
+          bash "$GITHUB_WORKSPACE/scripts/verify-giuliac-ntsync-runtime.sh" \
+            "$GITHUB_WORKSPACE/wine-source" "$OUTPUT_DIR"
 
       - name: Generate profile.json files and package
         run: |
@@ -904,6 +911,11 @@ jobs:
               "version": "${VERSION}",
               "profileVersion": "${PROFILE_VERSION}",
               "profileDescription": os.environ["PROFILE_DESCRIPTION"],
+              "targetAppId": "com.winnative.cmod",
+              "ntsyncEnabled": True,
+              "buildRepoBaseCommit": "0c6bbda9d553eb781979335efb9ca75756a955c9",
+              "buildWorkflowCommit": "${{ github.sha }}",
+              "gameNativeCommit": "87c33232f11e3b68ff0a4603557c4f59c9f6aee1",
               "wcpFile": "proton-${VERSION}.wcp",
               "wcpSha": "${WCP_SHA}",
               "wcpxzFile": "proton-wine-${VERSION}.wcp.xz",
@@ -916,19 +928,36 @@ jobs:
           print(json.dumps(data, indent=2))
           PY
 
+          cp GIULIAC_NTSYNC_BUILD.lock output/
+          sha256sum \
+            GIULIAC_NTSYNC_BUILD.lock \
+            scripts/verify-giuliac-ntsync-runtime.sh \
+            .github/workflows/proton-nightly-build.yml \
+            > output/GIULIAC_BUILD_INPUT_SHA256SUMS
+
           echo "Using profile description: $PROFILE_DESCRIPTION"
 
           ls -lh output/
 
+      - name: Attest WCP build provenance
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-path: |
+            output/*.wcp
+            output/*.wcp.xz
+            output/GIULIAC_BUILD_INPUT_SHA256SUMS
+            output/GIULIAC_NTSYNC_BUILD.lock
+            output/metadata-*.json
+
       - name: Upload artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: proton-proton_11-${{ matrix.arch_id }}
           path: output/
           retention-days: 30
 
       - name: Upload shell32 debug bundle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: shell32-debug-${{ matrix.arch_id }}
           path: output/shell32-debug-${{ matrix.arch_id }}/
@@ -938,19 +967,19 @@ jobs:
     needs:
       - prepare
       - build
-    if: needs.prepare.outputs.skip_build != 'true'
+    if: ${{ false }}
     runs-on: ${{ github.event.inputs.runner || 'ubuntu-24.04' }}
     permissions:
-      contents: write
+      contents: read
 
     steps:
       - name: Checkout this repo
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
       - name: Download artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: artifacts
 
