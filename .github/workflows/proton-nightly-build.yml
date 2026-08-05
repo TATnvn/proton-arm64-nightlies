@@ -3,23 +3,6 @@ name: Proton_11 Build
 on:
   workflow_dispatch:
     inputs:
-      runner:
-        description: 'Runner to use'
-        required: false
-        default: 'ubuntu-24.04'
-        type: choice
-        options:
-          - ubuntu-24.04
-          - self-hosted
-      target_app_id:
-        description: 'Target Android app id for hardcoded wine paths'
-        required: false
-        default: 'com.winnative.cmod'
-        type: choice
-        options:
-          - app.gamenative
-          - com.winlator.cmod
-          - com.winnative.cmod
       wine_ref:
         description: 'Exact Valve Wine commit'
         required: false
@@ -78,7 +61,7 @@ on:
 
 jobs:
   prepare:
-    runs-on: ${{ github.event.inputs.runner || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     outputs:
@@ -89,13 +72,21 @@ jobs:
       - name: Checkout this repo
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
+      - name: Verify build lock and action pins
+        run: |
+          bash scripts/verify-giuliac-build-lock.sh \
+            GIULIAC_NTSYNC_BUILD.lock .github/workflows/proton-nightly-build.yml
+
       - name: Verify locked dispatch inputs
+        env:
+          DISPATCH_GAMENATIVE_REF: ${{ github.event.inputs.gamenative_ref }}
+          DISPATCH_RELEASE_DESCRIPTION: ${{ github.event.inputs.release_description }}
+          DISPATCH_WINE_REF: ${{ github.event.inputs.wine_ref }}
         run: |
           test "${{ github.event_name }}" = workflow_dispatch
-          test "${{ github.event.inputs.runner }}" = ubuntu-24.04
-          test "${{ github.event.inputs.target_app_id }}" = com.winnative.cmod
-          test "${{ github.event.inputs.wine_ref }}" = 79604fd6795ba6c774c4a3cc2044cab8fb22772e
-          test "${{ github.event.inputs.gamenative_ref }}" = 87c33232f11e3b68ff0a4603557c4f59c9f6aee1
+          test "$DISPATCH_WINE_REF" = 79604fd6795ba6c774c4a3cc2044cab8fb22772e
+          test "$DISPATCH_GAMENATIVE_REF" = 87c33232f11e3b68ff0a4603557c4f59c9f6aee1
+          test "$DISPATCH_RELEASE_DESCRIPTION" = ''
           test "${{ inputs.enable_ntsync }}" = false
           test "${{ inputs.force_build }}" = true
           test "${{ inputs.disable_gamenative_patches }}" = false
@@ -143,7 +134,7 @@ jobs:
   build:
     needs: prepare
     if: needs.prepare.outputs.skip_build != 'true'
-    runs-on: ${{ github.event.inputs.runner || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 360
     permissions:
       contents: read
@@ -165,6 +156,11 @@ jobs:
     steps:
       - name: Checkout this repo
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Verify build lock and action pins
+        run: |
+          bash scripts/verify-giuliac-build-lock.sh \
+            GIULIAC_NTSYNC_BUILD.lock .github/workflows/proton-nightly-build.yml
 
       - name: Free up disk space
         run: |
@@ -534,7 +530,7 @@ jobs:
           bash scripts/verify-giuliac-native-ntsync-source.sh wine-source
 
           PROFILE_VERSION="${{ matrix.profile_version }}"
-          TARGET_APP_ID="${{ github.event.inputs.target_app_id || 'com.winnative.cmod' }}"
+          source "$GITHUB_WORKSPACE/GIULIAC_NTSYNC_BUILD.lock"
           INSTALL_DIR="/data/data/${TARGET_APP_ID}/files/imagefs/opt/proton-${PROFILE_VERSION}"
           RUNTIME_PATH="/data/data/${TARGET_APP_ID}/files/imagefs/usr"
           echo "Using target_app_id=$TARGET_APP_ID"
@@ -576,48 +572,85 @@ jobs:
 
       - name: Download and extract termuxfs for ${{ matrix.termux_arch }}
         run: |
+          source "$GITHUB_WORKSPACE/GIULIAC_NTSYNC_BUILD.lock"
+          test "${{ matrix.termux_arch }}" = aarch64
+          test "$TERMUXFS_ARCHIVE" = "termuxfs-${{ matrix.termux_arch }}.tar"
           TERMUX_DIR="$HOME/termuxfs/${{ matrix.termux_arch }}"
-          if [ ! -d "$TERMUX_DIR/data/data/com.termux/files/usr/include" ]; then
-            echo "termuxfs not found, downloading..."
-            mkdir -p "$TERMUX_DIR"
-            cd "$TERMUX_DIR"
-            wget -q "https://github.com/GameNative/termux-on-gha/releases/download/build-20260218/termuxfs-${{ matrix.termux_arch }}.tar"
-            tar -xf "termuxfs-${{ matrix.termux_arch }}.tar"
-            rm -f "termuxfs-${{ matrix.termux_arch }}.tar"
-          else
-            echo "termuxfs already present, skipping download."
-          fi
+          ARCHIVE="$RUNNER_TEMP/$TERMUXFS_ARCHIVE"
+          rm -rf "$TERMUX_DIR"
+          rm -f "$ARCHIVE"
+          mkdir -p "$TERMUX_DIR"
+          wget -q \
+            "https://github.com/${TERMUXFS_REPO}/releases/download/${TERMUXFS_RELEASE}/${TERMUXFS_ARCHIVE}" \
+            -O "$ARCHIVE"
+          test "$(stat -c '%s' "$ARCHIVE")" = "$TERMUXFS_SIZE"
+          ACTUAL_SHA256=$(sha256sum "$ARCHIVE")
+          ACTUAL_SHA256=${ACTUAL_SHA256%% *}
+          test "$ACTUAL_SHA256" = "$TERMUXFS_SHA256"
+          python3 scripts/audit-locked-archive.py \
+            "$ARCHIVE" data/data/com.termux/files/usr/include
+          tar --no-same-owner -xf "$ARCHIVE" -C "$TERMUX_DIR"
+          test -d "$TERMUX_DIR/data/data/com.termux/files/usr/include"
+          rm -f "$ARCHIVE"
 
       - name: Set up Android NDK
         run: |
-          NDK_DIR="$HOME/Android/Sdk/ndk/27.3.13750724"
-          if [ ! -d "$NDK_DIR" ]; then
-            echo "NDK not found, downloading..."
-            mkdir -p "$HOME/Android/Sdk/ndk"
-            cd "$HOME/Android/Sdk/ndk"
-            wget -q https://dl.google.com/android/repository/android-ndk-r27d-linux.zip
-            unzip -q android-ndk-r27d-linux.zip
-            mv android-ndk-r27d 27.3.13750724
-          else
-            echo "NDK already installed, skipping download."
-          fi
+          source "$GITHUB_WORKSPACE/GIULIAC_NTSYNC_BUILD.lock"
+          NDK_PARENT="$HOME/Android/Sdk/ndk"
+          NDK_DIR="$NDK_PARENT/$ANDROID_NDK_VERSION"
+          ARCHIVE="$RUNNER_TEMP/$ANDROID_NDK_ARCHIVE"
+          STAGE="$RUNNER_TEMP/android-ndk-extract"
+          rm -rf "$NDK_DIR" "$STAGE"
+          rm -f "$ARCHIVE"
+          mkdir -p "$NDK_PARENT" "$STAGE"
+          wget -q "https://dl.google.com/android/repository/${ANDROID_NDK_ARCHIVE}" \
+            -O "$ARCHIVE"
+          test "$(stat -c '%s' "$ARCHIVE")" = "$ANDROID_NDK_SIZE"
+          ACTUAL_SHA256=$(sha256sum "$ARCHIVE")
+          ACTUAL_SHA256=${ACTUAL_SHA256%% *}
+          test "$ACTUAL_SHA256" = "$ANDROID_NDK_SHA256"
+          ACTUAL_SHA1=$(sha1sum "$ARCHIVE")
+          ACTUAL_SHA1=${ACTUAL_SHA1%% *}
+          test "$ACTUAL_SHA1" = "$ANDROID_NDK_SHA1"
+          python3 scripts/audit-locked-archive.py \
+            "$ARCHIVE" "android-ndk-${ANDROID_NDK_RELEASE}/source.properties"
+          unzip -q "$ARCHIVE" -d "$STAGE"
+          test -x "$STAGE/android-ndk-${ANDROID_NDK_RELEASE}/toolchains/llvm/prebuilt/linux-x86_64/bin/clang"
+          grep -qxF "Pkg.Revision = $ANDROID_NDK_VERSION" \
+            "$STAGE/android-ndk-${ANDROID_NDK_RELEASE}/source.properties"
+          mv "$STAGE/android-ndk-${ANDROID_NDK_RELEASE}" "$NDK_DIR"
+          rm -rf "$STAGE"
+          rm -f "$ARCHIVE"
 
       - name: Set up LLVM MinGW toolchain
         run: |
-          LLVM_DIR="$HOME/toolchains/llvm-mingw-20250920-ucrt-ubuntu-22.04-x86_64"
-          if [ ! -f "$LLVM_DIR/bin/llvm-dlltool" ]; then
-            echo "LLVM MinGW not found, downloading..."
-            mkdir -p "$HOME/toolchains"
-            cd "$HOME/toolchains"
-            wget -q https://github.com/bylaws/llvm-mingw/releases/download/20250920/llvm-mingw-20250920-ucrt-ubuntu-22.04-x86_64.tar.xz
-            tar -xf llvm-mingw-20250920-ucrt-ubuntu-22.04-x86_64.tar.xz
-          else
-            echo "LLVM MinGW already installed, skipping download."
-          fi
+          source "$GITHUB_WORKSPACE/GIULIAC_NTSYNC_BUILD.lock"
+          LLVM_PARENT="$HOME/toolchains"
+          LLVM_DIR="$LLVM_PARENT/$LLVM_MINGW_DIR"
+          ARCHIVE="$RUNNER_TEMP/$LLVM_MINGW_ARCHIVE"
+          STAGE="$RUNNER_TEMP/llvm-mingw-extract"
+          rm -rf "$LLVM_DIR" "$STAGE"
+          rm -f "$ARCHIVE"
+          mkdir -p "$LLVM_PARENT" "$STAGE"
+          wget -q \
+            "https://github.com/${LLVM_MINGW_REPO}/releases/download/${LLVM_MINGW_RELEASE}/${LLVM_MINGW_ARCHIVE}" \
+            -O "$ARCHIVE"
+          test "$(stat -c '%s' "$ARCHIVE")" = "$LLVM_MINGW_SIZE"
+          ACTUAL_SHA256=$(sha256sum "$ARCHIVE")
+          ACTUAL_SHA256=${ACTUAL_SHA256%% *}
+          test "$ACTUAL_SHA256" = "$LLVM_MINGW_SHA256"
+          python3 scripts/audit-locked-archive.py \
+            "$ARCHIVE" "$LLVM_MINGW_DIR/bin/llvm-dlltool"
+          tar --no-same-owner -xJf "$ARCHIVE" -C "$STAGE"
+          test -x "$STAGE/$LLVM_MINGW_DIR/bin/llvm-dlltool"
+          mv "$STAGE/$LLVM_MINGW_DIR" "$LLVM_DIR"
+          rm -rf "$STAGE"
+          rm -f "$ARCHIVE"
 
       - name: Add bylaws llvm-mingw to PATH
         run: |
-          echo "$HOME/toolchains/llvm-mingw-20250920-ucrt-ubuntu-22.04-x86_64/bin" >> "$GITHUB_PATH"
+          source "$GITHUB_WORKSPACE/GIULIAC_NTSYNC_BUILD.lock"
+          echo "$HOME/toolchains/$LLVM_MINGW_DIR/bin" >> "$GITHUB_PATH"
 
       - name: Run autogen.sh
         run: |
@@ -733,7 +766,7 @@ jobs:
       - name: Install Proton
         run: |
           PROFILE_VERSION="${{ matrix.profile_version }}"
-          TARGET_APP_ID="${{ github.event.inputs.target_app_id || 'com.winnative.cmod' }}"
+          source "$GITHUB_WORKSPACE/GIULIAC_NTSYNC_BUILD.lock"
           sudo mkdir -p "/data/data/${TARGET_APP_ID}/files/imagefs/opt/proton-${PROFILE_VERSION}"
           sudo chmod -R 777 /data/data
 
@@ -780,15 +813,28 @@ jobs:
             ensure_d3d_dll "$arch_dir" wined3d.dll
           done
 
-      - name: Download prefixPack.txz
+      - name: Download, lock, and rebase prefixPack.txz
         run: |
-          wget -q "https://github.com/GameNative/bionic-prefix-files/raw/main/${{ matrix.prefix_pack }}" \
-            -O "$HOME/${{ matrix.output_dir }}/prefixPack.txz"
+          source "$GITHUB_WORKSPACE/GIULIAC_NTSYNC_BUILD.lock"
+          test "${{ matrix.prefix_pack }}" = "$PREFIX_PACK_ARCHIVE"
+          PREFIX_PACK="$HOME/${{ matrix.output_dir }}/prefixPack.txz"
+          wget -q \
+            "https://raw.githubusercontent.com/${PREFIX_PACK_REPO}/${PREFIX_PACK_COMMIT}/${{ matrix.prefix_pack }}" \
+            -O "$PREFIX_PACK"
+          ACTUAL_PREFIX_PACK_SHA256=$(sha256sum "$PREFIX_PACK")
+          ACTUAL_PREFIX_PACK_SHA256=${ACTUAL_PREFIX_PACK_SHA256%% *}
+          test "$ACTUAL_PREFIX_PACK_SHA256" = "$PREFIX_PACK_SOURCE_SHA256"
+          bash "$GITHUB_WORKSPACE/scripts/rebase-giuliac-prefix-pack.sh" "$PREFIX_PACK"
+          test "$(stat -c '%s' "$PREFIX_PACK")" = "$PREFIX_PACK_REBASED_SIZE"
+          ACTUAL_PREFIX_PACK_SHA256=$(sha256sum "$PREFIX_PACK")
+          ACTUAL_PREFIX_PACK_SHA256=${ACTUAL_PREFIX_PACK_SHA256%% *}
+          test "$ACTUAL_PREFIX_PACK_SHA256" = "$PREFIX_PACK_REBASED_SHA256"
 
       - name: Verify runtime ABI
         run: |
           OUTPUT_DIR="$HOME/${{ matrix.output_dir }}"
-          WINLATOR_APP_ID="${{ github.event.inputs.target_app_id || 'com.winnative.cmod' }}" \
+          source "$GITHUB_WORKSPACE/GIULIAC_NTSYNC_BUILD.lock"
+          WINLATOR_APP_ID="$TARGET_APP_ID" \
             bash "$GITHUB_WORKSPACE/scripts/verify-runtime-abi.sh" "$OUTPUT_DIR"
 
       - name: Verify giuliac NTSync runtime
@@ -799,7 +845,11 @@ jobs:
 
       - name: Generate profile.json files and package
         run: |
+          source "$GITHUB_WORKSPACE/GIULIAC_NTSYNC_BUILD.lock"
           OUTPUT_DIR="$HOME/${{ matrix.output_dir }}"
+          ACTUAL_PREFIX_PACK_SHA256=$(sha256sum "$OUTPUT_DIR/prefixPack.txz")
+          ACTUAL_PREFIX_PACK_SHA256=${ACTUAL_PREFIX_PACK_SHA256%% *}
+          test "$ACTUAL_PREFIX_PACK_SHA256" = "$PREFIX_PACK_REBASED_SHA256"
           GIT_HASH=$(git -C wine-source rev-parse --short HEAD)
           GIT_DATE=$(git -C wine-source log -1 --format='%cd' --date=format:'%Y%m%d')
           VERSION="proton-proton_11-${GIT_DATE}-${GIT_HASH}-${{ matrix.arch_id }}"
@@ -845,8 +895,10 @@ jobs:
           tar cJf "$GITHUB_WORKSPACE/output/proton-wine-${VERSION}.wcp.xz" \
             bin lib share prefixPack.txz profile.json
 
+          cd "$GITHUB_WORKSPACE/output"
+          sha256sum "proton-wine-${VERSION}.wcp.xz" > "proton-wine-${VERSION}.wcp.xz.sha256"
+
           cd "$GITHUB_WORKSPACE"
-          sha256sum "output/proton-wine-${VERSION}.wcp.xz" > "output/proton-wine-${VERSION}.wcp.xz.sha256"
 
           WCP_SHA=$(cut -d' ' -f1 "output/proton-${VERSION}.wcp.sha256")
           WCPXZ_SHA=$(cut -d' ' -f1 "output/proton-wine-${VERSION}.wcp.xz.sha256")
@@ -869,7 +921,20 @@ jobs:
               "ntsyncBackportEnabled": False,
               "buildRepoBaseCommit": "0c6bbda9d553eb781979335efb9ca75756a955c9",
               "buildWorkflowCommit": "${{ github.sha }}",
-              "gameNativeCommit": "87c33232f11e3b68ff0a4603557c4f59c9f6aee1",
+              "gameNativeCommit": "${GAMENATIVE_PROTON_WINE_SHA}",
+              "prefixPackRepo": "${PREFIX_PACK_REPO}",
+              "prefixPackCommit": "${PREFIX_PACK_COMMIT}",
+              "prefixPackSourceSha": "${PREFIX_PACK_SOURCE_SHA256}",
+              "prefixPackRebasedSha": "${ACTUAL_PREFIX_PACK_SHA256}",
+              "termuxfsRepo": "${TERMUXFS_REPO}",
+              "termuxfsRelease": "${TERMUXFS_RELEASE}",
+              "termuxfsSha": "${TERMUXFS_SHA256}",
+              "androidNdkVersion": "${ANDROID_NDK_VERSION}",
+              "androidNdkSha": "${ANDROID_NDK_SHA256}",
+              "llvmMingwRepo": "${LLVM_MINGW_REPO}",
+              "llvmMingwRelease": "${LLVM_MINGW_RELEASE}",
+              "llvmMingwSha": "${LLVM_MINGW_SHA256}",
+              "buildInputManifestScope": "all tracked files at buildWorkflowCommit",
               "wcpFile": "proton-${VERSION}.wcp",
               "wcpSha": "${WCP_SHA}",
               "wcpxzFile": "proton-wine-${VERSION}.wcp.xz",
@@ -883,12 +948,11 @@ jobs:
           PY
 
           cp GIULIAC_NTSYNC_BUILD.lock output/
-          sha256sum \
-            GIULIAC_NTSYNC_BUILD.lock \
-            scripts/stage-giuliac-wine-launcher.sh \
-            scripts/verify-giuliac-native-ntsync-source.sh \
-            scripts/verify-giuliac-ntsync-runtime.sh \
-            .github/workflows/proton-nightly-build.yml \
+          test "$(git rev-parse HEAD)" = "${{ github.sha }}"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          git ls-files -z \
+            | LC_ALL=C sort -z \
+            | xargs -0 sha256sum \
             > output/GIULIAC_BUILD_INPUT_SHA256SUMS
 
           echo "Using profile description: $PROFILE_DESCRIPTION"
@@ -901,6 +965,7 @@ jobs:
           subject-path: |
             output/*.wcp
             output/*.wcp.xz
+            output/*.sha256
             output/GIULIAC_BUILD_INPUT_SHA256SUMS
             output/GIULIAC_NTSYNC_BUILD.lock
             output/metadata-*.json
@@ -924,7 +989,7 @@ jobs:
       - prepare
       - build
     if: ${{ false }}
-    runs-on: ${{ github.event.inputs.runner || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
 
@@ -1081,15 +1146,3 @@ jobs:
           git diff --staged --quiet || git commit -m "chore: update latest.json for proton_11.0 ${GIT_DATE}"
           git pull --rebase origin HEAD
           git push
-
-      - name: Cleanup runner workspace
-        if: ${{ always() && contains(runner.labels, 'self-hosted') }}
-        run: |
-          set +e
-          echo "=== Disk usage before cleanup ==="
-          df -h
-          rm -rf "$GITHUB_WORKSPACE/wine-source" "$GITHUB_WORKSPACE/gamenative-src" "$GITHUB_WORKSPACE/artifacts" "$GITHUB_WORKSPACE/release" || true
-          rm -rf "$HOME/compiled-files-aarch64" "$HOME/compiled-files-x86_64" "$HOME/wine-staging" || true
-          rm -rf "$RUNNER_TEMP"/* || true
-          echo "=== Disk usage after cleanup ==="
-          df -h

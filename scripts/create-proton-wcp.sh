@@ -160,10 +160,13 @@ WCP_SIZE="$(du -sh "$OUTPUT_WCP" | cut -f1)"
 echo "  Output: $OUTPUT_WCP ($WCP_SIZE)"
 
 # --- Generate checksum ---
-sha256sum "$OUTPUT_WCP" > "${OUTPUT_WCP}.sha256"
-echo "  SHA256: $(cat "${OUTPUT_WCP}.sha256" | cut -d' ' -f1)"
+OUTPUT_NAME="$(basename "$OUTPUT_WCP")"
+(
+    cd "$OUTPUT_DIR"
+    sha256sum "$OUTPUT_NAME" > "${OUTPUT_NAME}.sha256"
+)
+echo "  SHA256: $(awk '{print $1}' "${OUTPUT_WCP}.sha256")"
 
 echo ""
 echo "Done. Package created: $OUTPUT_WCP"
 echo "Checksum file:         ${OUTPUT_WCP}.sha256"
-
