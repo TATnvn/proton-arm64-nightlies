@@ -748,57 +748,7 @@ jobs:
           file "$OUTPUT_DIR/bin/wineserver" 2>/dev/null || true
 
           echo "=== Normalizing Proton 11 launcher layout ==="
-          ensure_launcher() {
-            local root="$1"
-            local candidate
-
-            if [ -z "$root" ]; then
-              echo "ERROR: ensure_launcher requires a non-empty root path" >&2
-              return 1
-            fi
-
-            mkdir -p "$root/bin"
-
-            if [ ! -e "$root/bin/wine" ]; then
-              for candidate in \
-                "$PWD/loader64/wine64" \
-                "$PWD/loader64/wine64.exe.so"; do
-                if [ -f "$candidate" ]; then
-                  cp -f "$candidate" "$root/bin/wine"
-                  echo "staged Android launcher: $candidate -> $root/bin/wine"
-                  break
-                fi
-              done
-            fi
-
-            if [ ! -e "$root/bin/wine64" ]; then
-              for candidate in \
-                "$PWD/loader64/wine64" \
-                "$PWD/loader64/wine64-preloader"; do
-                if [ -f "$candidate" ] && [ ! -e "$root/bin/$(basename "$candidate")" ]; then
-                  cp -f "$candidate" "$root/bin/$(basename "$candidate")"
-                  echo "staged launcher payload: $candidate -> $root/bin/$(basename "$candidate")"
-                fi
-              done
-            fi
-
-            if [ ! -e "$root/bin/wine" ] && [ -f "$root/bin/wine64" ]; then
-              cp -f "$root/bin/wine64" "$root/bin/wine"
-              echo "created bin/wine from bin/wine64"
-            fi
-
-            if [ ! -e "$root/bin/wine" ] && [ -f "$root/bin/wine64.exe.so" ]; then
-              cp -f "$root/bin/wine64.exe.so" "$root/bin/wine"
-              echo "created bin/wine from bin/wine64.exe.so"
-            fi
-
-            if [ ! -e "$root/bin/wine" ]; then
-              echo "ERROR: no runnable wine launcher found under $root" >&2
-              return 1
-            fi
-          }
-
-          ensure_launcher "$OUTPUT_DIR"
+          bash "$GITHUB_WORKSPACE/scripts/stage-giuliac-wine-launcher.sh" "$OUTPUT_DIR"
 
           echo "=== normalized bin contents ==="
           ls -la "$OUTPUT_DIR/bin/" || true
@@ -935,6 +885,7 @@ jobs:
           cp GIULIAC_NTSYNC_BUILD.lock output/
           sha256sum \
             GIULIAC_NTSYNC_BUILD.lock \
+            scripts/stage-giuliac-wine-launcher.sh \
             scripts/verify-giuliac-native-ntsync-source.sh \
             scripts/verify-giuliac-ntsync-runtime.sh \
             .github/workflows/proton-nightly-build.yml \

@@ -1,6 +1,8 @@
 PROFILE_ID=giuliac-winnative-ntsync-v1
 TARGET_APP_ID=com.winnative.cmod
 TARGET_PROFILE_VERSION=11-arm64ec
+ANDROID_LAUNCHER_PATH=lib/wine/aarch64-unix/wine
+ANDROID_PRELOADER_PATH=lib/wine/aarch64-unix/wine-preloader
 PEPELESPOODER_BASE_SHA=0c6bbda9d553eb781979335efb9ca75756a955c9
 FORK_BUILD_BRANCH=giuliac-ntsync-winnative-v1
 VALVE_WINE_SHA=79604fd6795ba6c774c4a3cc2044cab8fb22772e
